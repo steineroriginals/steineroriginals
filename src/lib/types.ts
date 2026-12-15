@@ -3,6 +3,11 @@ export interface ManuscriptRef {
   key: string;
 }
 
+/** Blackboard drawing filename in `drawings/` (no directory prefix). */
+export interface DrawingRef {
+  key: string;
+}
+
 /** Single lecture entry in the SSOT (German field names preserved). */
 export interface LectureEntry {
   id: string;
@@ -22,6 +27,8 @@ export interface LectureEntry {
   ragkeep?: string;
   /** Original scan PDFs in Cloudflare R2 (`originals/<filename>.pdf`). */
   manuscripts?: ManuscriptRef[];
+  /** Blackboard drawings for this lecture (`drawings/<filename>.jpg`). */
+  drawings?: DrawingRef[];
 }
 
 export interface LectureCatalogFile {

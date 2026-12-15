@@ -5,6 +5,7 @@ src/website/public/data/
 .env
 .env.local
 originals/
+drawings/
 reference/*.csv
 reference/upload-reports/
 .yarn/cache

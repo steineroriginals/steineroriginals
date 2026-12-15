@@ -73,14 +73,15 @@ export async function objectExists(
 
 export type UploadStatus = "uploaded" | "skipped-exists";
 
-export async function uploadPdf(options: {
+export async function uploadObject(options: {
   key: string;
   filePath: string;
+  contentType: string;
   force?: boolean;
   bucket?: string;
 }): Promise<{ key: string; status: UploadStatus }> {
   const bucket = options.bucket ?? getR2BucketName();
-  const { key, filePath, force = false } = options;
+  const { key, filePath, contentType, force = false } = options;
 
   if (!force && (await objectExists(key, bucket))) {
     return { key, status: "skipped-exists" };
@@ -92,16 +93,42 @@ export async function uploadPdf(options: {
       Bucket: bucket,
       Key: key,
       Body: createReadStream(filePath),
-      ContentType: "application/pdf",
+      ContentType: contentType,
       ContentLength: size,
     })
   );
   return { key, status: "uploaded" };
 }
 
+export async function uploadPdf(options: {
+  key: string;
+  filePath: string;
+  force?: boolean;
+  bucket?: string;
+}): Promise<{ key: string; status: UploadStatus }> {
+  return uploadObject({ ...options, contentType: "application/pdf" });
+}
+
 /** R2 key for a local originals filename (basename only). */
 export function originalsObjectKey(filename: string): string {
   return `originals/${pathBasename(filename)}`;
+}
+
+/** R2 key for a manuscript first-page JPEG thumb. */
+export function originalsThumbObjectKey(pdfFilename: string): string {
+  const base = pathBasename(pdfFilename).replace(/\.pdf$/i, "");
+  return `originals/thumbs/${base}.jpg`;
+}
+
+/** R2 key for a landscape blackboard-drawing JPEG thumb. */
+export function drawingsThumbObjectKey(filename: string): string {
+  const base = pathBasename(filename).replace(/\.jpe?g$/i, "");
+  return `drawings/thumbs/${base}.jpg`;
+}
+
+/** R2 key for a local blackboard drawing (basename only). */
+export function drawingsObjectKey(filename: string): string {
+  return `drawings/${pathBasename(filename)}`;
 }
 
 function pathBasename(filename: string): string {

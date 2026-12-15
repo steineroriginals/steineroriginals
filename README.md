@@ -36,6 +36,7 @@ npm run maintain:ga-toc
 
 # Apply TOC matches to SSOT
 npm run maintain:ga-toc -- --write
+
 ```
 
 See [`src/scripts/maintain-lecture-catalog/README.md`](src/scripts/maintain-lecture-catalog/README.md) for details.

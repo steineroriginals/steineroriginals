@@ -1,0 +1,205 @@
+#!/usr/bin/env node
+/**
+ * Fetch GA volume shop metadata from anthroposophische-verlage.com
+ * (WooCommerce Store API) and write reference/ga-shop.yaml.
+ *
+ * Usage: yarn fetch:ga-shop
+ */
+import fs from "node:fs";
+import { dump } from "js-yaml";
+import { loadLectureCatalog } from "../lib/catalog.js";
+import { compareGaNumbers } from "../lib/ga-pdf.js";
+import { GA_SHOP_PATH } from "../lib/paths.js";
+
+const API_BASE =
+  "https://anthroposophische-verlage.com/wp-json/wc/store/v1/products";
+/** Category "Rudolf Steiner Verlag" */
+const CATEGORY_ID = 4117;
+const PER_PAGE = 100;
+
+interface StoreAttrTerm {
+  name?: string;
+  slug?: string;
+}
+
+interface StoreAttribute {
+  name?: string;
+  taxonomy?: string;
+  terms?: StoreAttrTerm[];
+}
+
+interface StoreProduct {
+  id: number;
+  name: string;
+  permalink: string;
+  sku?: string;
+  is_in_stock?: boolean;
+  attributes?: StoreAttribute[];
+}
+
+export interface GaShopVolume {
+  ga: string;
+  url: string;
+  isbn: string;
+  year: number;
+}
+
+interface Candidate extends GaShopVolume {
+  inStock: boolean;
+  binding: string;
+  productId: number;
+}
+
+function attrValue(
+  product: StoreProduct,
+  taxonomy: string
+): string | undefined {
+  const attr = product.attributes?.find((a) => a.taxonomy === taxonomy);
+  const term = attr?.terms?.[0];
+  const raw = (term?.name ?? term?.slug ?? "").trim();
+  return raw || undefined;
+}
+
+/** Match catalog tokens: "001f" → "1f", "347" → "347". */
+function normalizeGa(raw: string): string {
+  const s = raw.trim().toLowerCase();
+  const m = s.match(/^0*(\d+)([a-z]*)$/);
+  if (!m) return s;
+  return `${parseInt(m[1]!, 10)}${m[2] ?? ""}`;
+}
+
+function bindingRank(binding: string): number {
+  const b = binding.toLowerCase();
+  if (b.includes("leinen") || b.includes("hardcover") || b.includes("gebunden")) {
+    return 0;
+  }
+  if (b.includes("karton") || b.includes("taschenbuch") || b.includes("paperback")) {
+    return 1;
+  }
+  if (b.includes("e-book") || b.includes("ebook") || b.includes("epub")) {
+    return 3;
+  }
+  return 2;
+}
+
+/** Prefer in-stock, then Leinen, then highest year, then product id. */
+function isBetter(a: Candidate, b: Candidate): boolean {
+  if (a.inStock !== b.inStock) return a.inStock;
+  const bindA = bindingRank(a.binding);
+  const bindB = bindingRank(b.binding);
+  if (bindA !== bindB) return bindA < bindB;
+  if (a.year !== b.year) return a.year > b.year;
+  return a.productId > b.productId;
+}
+
+async function fetchAllProducts(): Promise<StoreProduct[]> {
+  const products: StoreProduct[] = [];
+  let page = 1;
+  for (;;) {
+    const url = `${API_BASE}?category=${CATEGORY_ID}&per_page=${PER_PAGE}&page=${page}`;
+    console.log(`Fetching page ${page}…`);
+    const res = await fetch(url);
+    if (!res.ok) {
+      throw new Error(`Store API ${res.status} for ${url}`);
+    }
+    const batch = (await res.json()) as StoreProduct[];
+    if (!Array.isArray(batch) || batch.length === 0) break;
+    products.push(...batch);
+    if (batch.length < PER_PAGE) break;
+    page += 1;
+  }
+  return products;
+}
+
+function uniqueCatalogGaValues(): string[] {
+  const set = new Set<string>();
+  for (const entry of loadLectureCatalog()) {
+    const gaRaw = entry.ga != null ? String(entry.ga).trim() : "";
+    if (!gaRaw) continue;
+    for (const part of gaRaw.split(",")) {
+      const g = part.trim().toLowerCase();
+      if (g) set.add(g);
+    }
+  }
+  return [...set].sort(compareGaNumbers);
+}
+
+function toCandidate(product: StoreProduct): Candidate | null {
+  const gaRaw = attrValue(product, "pa_ga-nummer");
+  const isbn = attrValue(product, "pa_isbn");
+  const yearRaw = attrValue(product, "pa_jahr");
+  if (!gaRaw || !isbn || !yearRaw) return null;
+  const ga = normalizeGa(gaRaw);
+  if (!ga) return null;
+  const year = parseInt(yearRaw, 10);
+  if (!Number.isFinite(year)) return null;
+  const url = (product.permalink || "").trim();
+  if (!url) return null;
+  return {
+    ga,
+    url,
+    isbn,
+    year,
+    inStock: Boolean(product.is_in_stock),
+    binding: attrValue(product, "pa_bindung") ?? "",
+    productId: product.id,
+  };
+}
+
+async function main(): Promise<void> {
+  const products = await fetchAllProducts();
+  console.log(`Fetched ${products.length} products in category ${CATEGORY_ID}`);
+
+  const best = new Map<string, Candidate>();
+  let skipped = 0;
+  for (const product of products) {
+    const cand = toCandidate(product);
+    if (!cand) {
+      skipped += 1;
+      continue;
+    }
+    const prev = best.get(cand.ga);
+    if (!prev || isBetter(cand, prev)) {
+      best.set(cand.ga, cand);
+    }
+  }
+
+  const volumes: GaShopVolume[] = [...best.values()]
+    .sort((a, b) => compareGaNumbers(a.ga, b.ga))
+    .map(({ ga, url, isbn, year }) => ({ ga, url, isbn, year }));
+
+  const header = `# GA volume → Rudolf Steiner Verlag shop URL, ISBN, and publication year.
+# Generated by: yarn fetch:ga-shop
+# Source: anthroposophische-verlage.com WooCommerce Store API (category ${CATEGORY_ID}).
+# One row per GA number (prefer in-stock, then Leinen, then highest year).
+`;
+
+  const body = dump(
+    { volumes },
+    {
+      lineWidth: 120,
+      quotingType: '"',
+      forceQuotes: false,
+      sortKeys: false,
+    }
+  );
+
+  fs.writeFileSync(GA_SHOP_PATH, header + body, "utf-8");
+  console.log(`Wrote ${volumes.length} volumes → ${GA_SHOP_PATH}`);
+  console.log(`Skipped ${skipped} products without ga/isbn/year`);
+
+  const catalogGas = uniqueCatalogGaValues();
+  const shopGas = new Set(volumes.map((v) => v.ga));
+  const missing = catalogGas.filter((g) => !shopGas.has(g));
+  console.log(
+    `Catalog GAs without shop row: ${missing.length} of ${catalogGas.length}`
+  );
+  if (missing.length > 0) {
+    console.log(missing.join(", "));
+  }
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
